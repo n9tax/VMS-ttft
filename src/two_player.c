@@ -1,12 +1,19 @@
 /*
  * Copyright © 2026 Ian D. Romanick
+ * Portions copyright © 2026 N9TAX
  * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Modified 2026 by N9TAX: OpenVMS port.
  */
 
 /**
  * \file
  * Implementation of message passing for two-player Tetris on UNIX.
+ *
+ * See two_player_vms.c for the VMS equivalent, which uses mailboxes.
  */
+#ifndef VMS
+
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
@@ -31,7 +38,7 @@ static int other_qid = -1;
 static const char *msg_file = "/tmp/tetris-xxx";
 
 void
-fully_disconnect()
+fully_disconnect(void)
 {
     if (my_qid >= 0) {
         msgctl(my_qid, IPC_RMID, NULL);
@@ -42,6 +49,13 @@ fully_disconnect()
 int
 poll_message(struct tetris_message *tm)
 {
+    /* main.c polls every tick whether or not this is a two-player game.
+     * Bailing out here keeps single player from issuing a system call 60
+     * times a second only to have it fail.
+     */
+    if (my_qid < 0 || other_qid < 0)
+        return -1;
+
     if (msgrcv(my_qid, tm, sizeof(*tm) - sizeof(long), 0, IPC_NOWAIT) == -1)
         return -1;
 
@@ -57,6 +71,8 @@ send_ready(void)
     tm.qid = my_qid;
     tm.msg_data[0] = 0;
     tm.msg_data[1] = 0;
+    tm.msg_data[2] = 0;
+    tm.msg_data[3] = 0;
 
     return msgsnd(other_qid, &tm, sizeof(tm) - sizeof(long), 0);
 }
@@ -70,12 +86,15 @@ send_game_over(uint32_t score)
     tm.qid = my_qid;
     tm.msg_data[0] = score;
     tm.msg_data[1] = 0;
+    tm.msg_data[2] = 0;
+    tm.msg_data[3] = 0;
 
     return msgsnd(other_qid, &tm, sizeof(tm) - sizeof(long), 0);
 }
 
 int
-send_score(uint32_t score, uint16_t garbage_lines)
+send_score(uint32_t score, uint16_t garbage_lines, uint16_t lines,
+           uint16_t level)
 {
     struct tetris_message tm;
 
@@ -83,6 +102,8 @@ send_score(uint32_t score, uint16_t garbage_lines)
     tm.qid = my_qid;
     tm.msg_data[0] = score;
     tm.msg_data[1] = garbage_lines;
+    tm.msg_data[2] = lines;
+    tm.msg_data[3] = level;
 
     return msgsnd(other_qid, &tm, sizeof(tm) - sizeof(long), 0);
 }
@@ -185,3 +206,5 @@ connect_to_other_game(uint16_t *seed)
 
     return 0;
 }
+
+#endif /* !VMS */

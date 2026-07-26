@@ -1,6 +1,9 @@
 /*
  * Copyright © 2026 Ian D. Romanick
+ * Portions copyright © 2026 N9TAX
  * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Modified 2026 by N9TAX: OpenVMS port.
  */
 
 #ifndef TWO_PLAYER_H
@@ -28,10 +31,15 @@ enum tetris_message_types {
      */
     READY_TO_PLAY,
 
-    /* Sent by both players to inform the other player of their score. This is
-     * also the generic heartbeat message. A SEND_SCORE message must be received
-     * at least every 5 seconds, or it will be assumed that the other player
-     * dropped the connection.
+    /* Sent by both players to inform the other player of their progress. This
+     * is also the generic heartbeat message. A SEND_SCORE message must be
+     * received at least every 5 seconds, or it will be assumed that the other
+     * player dropped the connection.
+     *
+     *   msg_data[0]  score
+     *   msg_data[1]  lines of garbage owed to the receiver
+     *   msg_data[2]  lines cleared
+     *   msg_data[3]  level
      */
     SEND_SCORE,
 
@@ -42,20 +50,22 @@ enum tetris_message_types {
      * Note: If the other player is still playing, SEND_SCORE messages must
      * continue to be sent to keep the connection active.
      */
-    MY_GAME_OVER,
+    /* A trailing comma here would be C99. DEC C in C89 mode rejects it. */
+    MY_GAME_OVER
 };
 
 struct tetris_message {
     long msg_type;
     int qid;
-    uint32_t msg_data[2];
+    uint32_t msg_data[4];
 };
 
 extern int connect_to_other_game(uint16_t *seed);
 extern void fully_disconnect(void);
 extern int send_ready(void);
 extern int send_game_over(uint32_t score);
-extern int send_score(uint32_t score, uint16_t garbage_lines);
+extern int send_score(uint32_t score, uint16_t garbage_lines,
+		      uint16_t lines, uint16_t level);
 extern int poll_message(struct tetris_message *tm);
 
 #endif /* TWO_PLAYER_H */

@@ -2,3 +2,27 @@
 ttft
 src/tetrominos.h
 *.o
+
+# VMS build products
+vms/*.OBJ
+vms/*.obj
+vms/TTFT.EXE
+vms/ttft.exe
+vms/TTFT.RDV
+vms/TTFT.SCORES
+
+# VMS installation kit, assembled by MAKEKIT.COM
+vms/*.A
+vms/KITWORK.DIR
+vms/KITWORK/
+
+# High score files, if anyone plays inside the source tree
+*.scores
+.ttft.scores
+
+# Working notes, not part of the project
+CLAUDE.md
+NOTES.md
+notes/
+.claude/
+*.local.md

@@ -1,0 +1,90 @@
+
+                    TTFT -- Terminal Tetris for Two
+                              Version 1.0
+
+                              Release Notes
+
+
+WHAT THIS IS
+
+    Tetris for VT100 and VT220 terminals, drawn with escape sequences and
+    the DEC special graphics character set. No curses, no shareable
+    libraries, nothing to install beyond the image itself.
+
+    One player at a terminal, or two players at two terminals on the same
+    machine playing head to head.
+
+
+REQUIREMENTS
+
+    OpenVMS V6.2 or later.
+    A VT100 or VT220, or a terminal emulator pretending to be one.
+    An 80 by 24 screen. The layout assumes exactly that.
+
+
+INSTALLING
+
+    $ @SYS$UPDATE:VMSINSTAL TTFT010 device:[directory]
+
+    TTFT.EXE is placed in SYS$SYSTEM. Define a foreign command to play:
+
+    $ TTFT :== $SYS$SYSTEM:TTFT.EXE
+    $ TTFT
+
+
+PLAYING
+
+    Menus       Arrows or W A S D to move. Up and down also move between
+                rows of the menu, so a row already passed can be gone back
+                to. Return, Enter, or space chooses. Tab skips a row.
+
+    Playing     Arrows or A and D move the piece, S or down hard drops.
+                Q and E rotate counter-clockwise and clockwise; up also
+                rotates clockwise. P pauses a one player game. R redraws
+                the screen if anything ever disturbs it.
+
+
+TWO PLAYERS
+
+    Both players run TTFT from their own terminal and choose 2 Player.
+    Start them a few seconds apart: the two processes find each other
+    through a file, and a simultaneous start is the one case the
+    arbitration can get wrong.
+
+    The file is SYS$LOGIN:TTFT.RDV by default, which only works when both
+    players share an account. For separate accounts, define TTFT$RENDEZVOUS
+    on both sides to a file in a directory both can write:
+
+    $ DEFINE/SYSTEM TTFT$RENDEZVOUS DISK$SCRATCH:[GAMES]TTFT.RDV
+
+    No privileges are needed to play. The mailboxes the two games talk
+    through are temporary and are created so either account can reach them.
+
+    Clearing two or more lines at once sends garbage lines to the other
+    player, arriving at the bottom of their well with a hole in each. How
+    many a Tetris sends is set in the menu, from none to eight.
+
+    If a game ends badly and leaves TTFT.RDV behind, the next player to
+    start clears it out. Deleting it by hand also works.
+
+
+KNOWN LIMITATIONS
+
+    The falling speeds are the ones from the NES original, so the opening
+    levels are gentle by design. Levels 0 through 9 can be chosen at the
+    start; level 9 is eight times faster than level 1.
+
+    The Shuffle RNG menu option is not implemented. Piece selection is
+    always the classic randomizer.
+
+    Block graphics are not preserved when lines are cleared. Only whether a
+    square is occupied is stored, so the remaining blocks are redrawn as
+    plain squares.
+
+    Both players must be running the same version. The messages the two
+    games exchange carry no version number, so a mismatch is not detected.
+
+    The game clock is a 1/60 second tick, which a VAX cannot deliver
+    exactly: the system clock only advances every 10ms. TERM_SLEEP waits on
+    a running deadline to make up the difference, and measures within a few
+    percent of the intended speed.

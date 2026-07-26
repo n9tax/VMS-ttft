@@ -1,32 +1,20 @@
 /*
  * Copyright © 2026 Ian D. Romanick
+ * Portions copyright © 2026 N9TAX
  * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Modified 2026 by N9TAX: OpenVMS port.
  */
-#ifdef HAVE_UNISTD_H
-#include <unistd.h>
-#endif
-
-#ifdef HAVE_STDLIB_H
-#include <stdlib.h>
-#endif
-
-#ifdef HAVE_TERMIOS_H
-#include <termios.h>
-#else
-#include <termio.h>
-#endif
-
-#ifdef linux
-#include <time.h>
-#endif
-
-#include <stdio.h>
+/* Nothing in this file talks to the operating system directly. Terminal
+ * access, timing, and message passing all go through term_io.h and
+ * two_player.h, which have a backend per platform.
+ */
 #include <string.h>
-#include <fcntl.h>
 #include <assert.h>
-#include <sys/times.h>
 
 #include "my_bool.h"
+#include "high_score.h"
+#include "term_io.h"
 #include "two_player.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(a[0]))
@@ -81,17 +69,10 @@ struct game_mode {
     uint16_t initial_level;
     uint16_t num_players;
     uint16_t rng_mode;
-};
 
-static void
-move_to(uint16_t x, uint16_t y)
-{
-    if (y == 0) {
-	printf("\033[;%df", x);
-    } else {
-	printf("\033[%d;%df", y, x);
-    }
-}
+    /* Lines of garbage sent to the other player for a Tetris. */
+    uint16_t tetris_garbage;
+};
 
 static const char q80[] =
     "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
@@ -104,97 +85,131 @@ draw_box(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 {
     uint16_t i;
 
-    printf("\033(0\033[7m");
+    term_str("\033(0\033[7m");
 
-    move_to(x, y);
-    printf("lw");
-    fwrite(q80, 1, w - 4, stdout);
-    printf("wk");
+    term_move(x, y);
+    term_str("lw");
+    term_mem(q80, w - 4);
+    term_str("wk");
 
     for (i = 2; i < h; i++) {
-        move_to(x, y + i - 1);
-        printf("xx\033[0m");
-        fwrite(spc80, 1, w - 4, stdout);
-        printf("\033[7mxx");
+        term_move(x, y + i - 1);
+        term_str("xx\033[0m");
+        term_mem(spc80, w - 4);
+        term_str("\033[7mxx");
     }
 
-    move_to(x, y + h - 1);
-    printf("wv");
-    fwrite(q80, 1, w - 4, stdout);
-    printf("vj\033[0m");
+    term_move(x, y + h - 1);
+    term_str("wv");
+    term_mem(q80, w - 4);
+    term_str("vj\033[0m");
 }
 
+/* Note the explicit CR LF at the end of each row below. A bare LF drops a line
+ * but leaves the column alone; getting back to column one is the CR's job. On
+ * UNIX the terminal driver will insert that CR for you unless OPOST is off,
+ * which is how this code originally got away with a plain LF. VMS does no such
+ * thing under IO$M_NOFORMAT, and every row of the well came out 24 columns
+ * further right than the one above it. Spell out both characters.
+ *
+ * The score box runs from row 3 to row 17 in a one player game. In a two
+ * player game it carries on down to row 23, level with the bottom of the well,
+ * with the other player's score and line count underneath your own. Knowing
+ * where you stand while you are playing is the whole point; before this the
+ * first you heard of it was the final score.
+ */
 static void
 draw_well_from_scratch(const uint16_t *well, const uint16_t *piece_counts,
-		       uint16_t lines)
+		       bool two_player)
 {
     uint16_t i;
     uint16_t j;
     char border[2];
 
-    fputs("\033[3;20f\033[7m\033(0", stdout);
+    term_str("\033[3;20f\033[7m\033(0");
 
     border[0] = 'l';
     border[1] = 'k';
     for (i = WELL_SPAWN; i < 20 + WELL_SPAWN; i++) {
-	printf("\033[7m%c%c\033[m", border[0], border[1]);
+	term_str("\033[7m");
+	term_mem(border, 2);
+	term_str("\033[m");
 
 	for (j = 15; j > 5; j--) {
 	    const uint16_t bit = 1u << j;
 
 	    if ((well[i] & bit) != 0) {
-		printf("aa");
+		term_str("aa");
 	    } else {
-		printf("  ");
+		term_str("  ");
 	    }
 	}
 
-	printf("\033[7m%c%c\n\033[19C", border[0], border[1]);
+	term_str("\033[7m");
+	term_mem(border, 2);
+	term_str("\r\n\033[19C");
+
 	border[0] = 'x';
 	border[1] = 'x';
     }
 
-    fputs("mvqqqqqqqqqqqqqqqqqqqqvj\033(B", stdout);
+    term_str("mvqqqqqqqqqqqqqqqqqqqqvj\033(B");
 
-    fprintf(stdout, "\033[3f\033[7m\033(0");
-    fprintf(stdout, "lwqqqqqqqqqqqqwk\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m \033(BTop Score  \033(0\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m \033(BScore      \033(0\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m \033(BLines      \033(0\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m \033(BLevel      \033(0\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "xx\033[m\033[12C\033[7mxx\n");
-    fprintf(stdout, "mvqqqqqqqqqqqqvj\033(B");
+    term_str("\033[3f\033[7m\033(0");
+    term_str("lwqqqqqqqqqqqqwk\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m \033(BTop Score  \033(0\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m \033(BScore      \033(0\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m \033(BLines      \033(0\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");
+    term_str("xx\033[m \033(BLevel      \033(0\033[7mxx\r\n");
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");	/* row 15, level value */
+    term_str("xx\033[m\033[12C\033[7mxx\r\n");	/* row 16 */
 
-    fprintf(stdout, "\033[3;46f\033[7m\033(0");
-    fprintf(stdout, "lwqq\033[m NEXT \033[7mqqwk\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "xx\033[m          \033[7mxx\033[B\033[14D");
-    fprintf(stdout, "mvqqqqqqqqqqvj\033(B");
+    if (two_player) {
+	/* The labels are the same width as the ones above so the two halves of
+	 * the box line up, which is why this says OPPONENT once as a heading
+	 * rather than repeating "Their" on every line.
+	 */
+	term_str("xx\033[m \033(BOPPONENT   \033(0\033[7mxx\r\n");	/* 17 */
+	term_str("xx\033[m \033(BScore      \033(0\033[7mxx\r\n");	/* 18 */
+	term_str("xx\033[m\033[12C\033[7mxx\r\n");	/* row 19, value */
+	term_str("xx\033[m \033(BLines      \033(0\033[7mxx\r\n");	/* 20 */
+	term_str("xx\033[m\033[12C\033[7mxx\r\n");	/* row 21, value */
+	term_str("xx\033[m\033[12C\033[7mxx\r\n");	/* row 22 */
+    }
 
-    fprintf(stdout, "\033[3;61f\033[0m\033)0");
+    term_str("mvqqqqqqqqqqqqvj\033(B");
+
+    term_str("\033[3;46f\033[7m\033(0");
+    term_str("lwqq\033[m NEXT \033[7mqqwk\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("xx\033[m          \033[7mxx\033[B\033[14D");
+    term_str("mvqqqqqqqqqqvj\033(B");
+
+    term_str("\033[3;61f\033[0m\033)0");
     for (i = 0; i < 7; i++) {
-	printf("%c: %d\033[%d;61f", all_pieces[i].name,
-	       piece_counts[i], 4 + i);
+	term_ch(all_pieces[i].name);
+	term_str(": ");
+	term_num(piece_counts[i]);
+	term_move(61, 4 + i);
     }
 }
 
 static void
 draw_controls(void)
 {
-    fprintf(stdout,
-	    "\033[13;46f"
+    term_str(
+	    "\033[13;46f arrows work.  P pauses"
 	    "\033[14;46f rotate              rotate"
 	    "\033[15;46f counter            clockwise"
 	    "\033[16;46fclockwise          /"
@@ -213,20 +228,20 @@ static void
 erase_piece(const struct tetromino *t,
 	   uint16_t x, uint16_t y, uint16_t rotation)
 {
-    printf("\033[m\033(0");
-    move_to(22 + 2 * x, y);
-    fwrite(t->f[rotation].erase, 1, t->f[rotation].erase_len, stdout);
-    printf("\033[m\033(B");
+    term_str("\033[m\033(0");
+    term_move(22 + 2 * x, y);
+    term_mem(t->f[rotation].erase, t->f[rotation].erase_len);
+    term_str("\033[m\033(B");
 }
 
 static void
 draw_piece(const struct tetromino *t,
 	   uint16_t x, uint16_t y, uint16_t rotation)
 {
-    printf("\033[7m\033(0");
-    move_to(22 + 2 * x, y);
-    fwrite(t->f[rotation].draw, 1, t->f[rotation].draw_len, stdout);
-    printf("\033[m\033(B");
+    term_str("\033[7m\033(0");
+    term_move(22 + 2 * x, y);
+    term_mem(t->f[rotation].draw, t->f[rotation].draw_len);
+    term_str("\033[m\033(B");
 }
 
 static void
@@ -235,7 +250,8 @@ draw_complete_lines(const uint16_t *complete, uint16_t count)
     uint16_t i;
 
     for (i = 0; i < count; i++) {
-	printf("\033[%d;22f\033(0\033[5maaaaaaaaaaaaaaaaaaaa", complete[i]);
+	term_move(22, complete[i]);
+	term_str("\033(0\033[5maaaaaaaaaaaaaaaaaaaa");
     }
 }
 
@@ -313,20 +329,101 @@ draw_score(uint32_t score, uint32_t top_score, uint16_t lines, uint16_t level)
     int len;
 
     len = format_number_u32(top_score, buf);
-    fprintf(stdout, "\033[m\033[6;%df", (3 + 2 + 10) - len);
-    fwrite(buf, 1, len - 1, stdout);
+    term_str("\033[m");
+    term_move((3 + 2 + 10) - len, 6);
+    term_mem(buf, len - 1);
 
     len = format_number_u32(score, buf);
-    fprintf(stdout, "\033[m\033[9;%df", (3 + 2 + 10) - len);
-    fwrite(buf, 1, len - 1, stdout);
+    term_str("\033[m");
+    term_move((3 + 2 + 10) - len, 9);
+    term_mem(buf, len - 1);
 
     len = format_number_u16(lines, buf);
-    fprintf(stdout, "\033[12;%df", (3 + 2 + 10) - len);
-    fwrite(buf, 1, len - 1, stdout);
+    term_move((3 + 2 + 10) - len, 12);
+    term_mem(buf, len - 1);
 
     len = format_number_u16(level, buf);
-    fprintf(stdout, "\033[15;%df", (3 + 2 + 10) - len);
-    fwrite(buf, 1, len - 1, stdout);
+    term_move((3 + 2 + 10) - len, 15);
+    term_mem(buf, len - 1);
+}
+
+/* The other player's figures, in the extra part of the score box. Only called
+ * when the box was drawn tall enough to have somewhere to put them.
+ */
+static void
+draw_their_stats(uint32_t their_score, uint16_t their_lines)
+{
+    /* 10 digits, 3 separators, and a NUL. */
+    char buf[10 + 3 + 1];
+    int len;
+
+    len = format_number_u32(their_score, buf);
+    term_move((3 + 2 + 10) - len, 19);
+    term_mem(buf, len - 1);
+
+    len = format_number_u16(their_lines, buf);
+    term_move((3 + 2 + 10) - len, 21);
+    term_mem(buf, len - 1);
+}
+
+/* The gap between the two scores, in the empty rows between the NEXT box and
+ * the controls.
+ */
+static void
+draw_lead(uint32_t my_score, uint32_t their_score)
+{
+    term_move(46, 12);
+    term_str("\033[m");
+
+    if (my_score > their_score) {
+	term_str("Ahead by ");
+	term_num((uint16_t) (my_score - their_score));
+    } else if (their_score > my_score) {
+	term_str("Behind by ");
+	term_num((uint16_t) (their_score - my_score));
+    } else {
+	term_str("Level pegging");
+    }
+
+    /* Clear whatever the last, possibly longer, message left behind. */
+    term_mem(spc80, 8);
+}
+
+/* Something rude, every hundred points the other player pulls ahead. */
+static const char *const taunts[] = {
+    "They are pulling ahead.",
+    "You are falling behind!",
+    "Wake up over there.",
+    "That is quite a gap now.",
+    "This is getting embarrassing.",
+    "Are you even trying?"
+};
+
+static void
+draw_taunt(uint16_t which)
+{
+    term_move(46, 11);
+    term_str("\033[7m");
+    term_str(taunts[which % ARRAY_SIZE(taunts)]);
+    term_str("\033[m");
+    term_mem(spc80, 4);
+}
+
+static void
+erase_taunt(void)
+{
+    term_move(46, 11);
+    term_str("\033[m");
+    term_mem(spc80, 34);
+}
+
+static void
+draw_paused(void)
+{
+    term_move(27, 12);
+    term_str("\033[7m  PAUSED  \033[m");
+    term_move(24, 14);
+    term_str("\033[m P or space to resume");
 }
 
 static void
@@ -337,45 +434,45 @@ draw_final_scores(uint32_t my_score, uint32_t their_score, bool all_done)
     int len;
 
     if (!all_done) {
-        move_to(22, 6);
-        printf("Waiting for other   ");
-        move_to(22, 7);
-        printf("   player to finish.");
+        term_move(22, 6);
+        term_str("Waiting for other   ");
+        term_move(22, 7);
+        term_str("   player to finish.");
     }
 
-    move_to(22, 9);
-    printf(" Their score:       ");
-    move_to(22, 10);
+    term_move(22, 9);
+    term_str(" Their score:       ");
+    term_move(22, 10);
 
     len = format_number_u32(their_score, buf);
-    fwrite(spc80, 1, 20 - len, stdout);
+    term_mem(spc80, 20 - len);
 
-    printf(buf);
-    putchar(' ');
+    term_str(buf);
+    term_ch(' ');
 
-    move_to(22, 12);
-    printf(" Your score:        ");
-    move_to(22, 13);
+    term_move(22, 12);
+    term_str(" Your score:        ");
+    term_move(22, 13);
 
     len = format_number_u32(my_score, buf);
-    fwrite(spc80, 1, 20 - len, stdout);
+    term_mem(spc80, 20 - len);
 
-    printf(buf);
-    putchar(' ');
+    term_str(buf);
+    term_ch(' ');
 
     if (all_done) {
-        move_to(22, 15);
+        term_move(22, 15);
 
         if (their_score > my_score) {
-            printf("==== You  lost. ====");
+            term_str("==== You  lost. ====");
         } else if (their_score < my_score) {
-            printf("===== You won! =====");
+            term_str("===== You won! =====");
         } else {
-            printf("==== Tie game!! ====");
+            term_str("==== Tie game!! ====");
         }
 
-        move_to(22, 17);
-        printf("Press a key to exit.");
+        term_move(22, 17);
+        term_str("Press a key to exit.");
     }
 }
 
@@ -488,27 +585,6 @@ game_insert_garbage(uint16_t *well, uint16_t count, struct garbage_state *state)
     }
 }
 
-static void
-tick_sleep(uint16_t t)
-{
-#if defined linux
-    uint16_t x = t % 60;
-    struct timespec duration = { t / 60, 0 };
-
-    if (x != 0)
-	duration.tv_nsec = 1000000000 / (60 / x);
-
-    nanosleep(&duration, NULL);
-#else
-    struct tms tm;
-
-    long x = times(&tm) + t;
-
-    while (times(&tm) < x)
-        ;
-#endif
-}
-
 /* This is mostly the "guideline scoring system." T-spins are not detected, so
  * extra points are not awarded for those. Access as "(number of lines * 2) +
  * previous was Tetris."
@@ -532,70 +608,88 @@ static const uint16_t garbage_for_lines[] = {
     0, 0, 0, 0, 1, 1, 2, 2, 4, 5
 };
 
+/* Which entry the last game earned, so it can be picked out of the table on
+ * the way back to the title screen. -1 when the last game did not place.
+ */
+static int16_t last_placed = -1;
+
+/* One line of the table. Columns are chosen so the widest possible entry --
+ * twelve characters of name and a score in the millions -- still fits.
+ */
 static void
-init_file_io()
+draw_high_score(uint16_t rank, const struct high_score *h, bool highlight)
 {
-    int fd;
+    /* 10 digits, 3 separators, and a NUL. */
+    char buf[10 + 3 + 1];
+    uint16_t row = 8 + rank;
+    uint16_t len;
 
-    fd = open("/dev/tty", O_RDWR | O_NDELAY);
-    if (fd == -1) {
-        perror("opening TTY");
-        exit(1);
-    }
+    term_move(22, row);
+    term_str(highlight ? "\033[7m" : "\033[m");
 
-#ifdef HAVE_TERMIOS_H
-    struct termios raw;
+    if (rank + 1 < 10)
+	term_ch(' ');
 
-    tcgetattr(fd, &raw);
-    raw.c_lflag &= ~(ECHO | ICANON);
-    tcsetattr(fd, TCSAFLUSH, &raw);
-#else
-    struct termio raw;
+    term_num(rank + 1);
+    term_str(". ");
 
-    ioctl(fd, TCGETA, &raw);
-    raw.c_lflag &= ~(ECHO | ICANON);
-    raw.c_iflag &= ~(ICRNL | INLCR);
+    len = (uint16_t) strlen(h->name);
+    term_mem(h->name, len);
+    term_mem(spc80, 13 - len);
 
-    /* librcurses napms uses VTIME to implement the wait. */
-    raw.c_cc[VMIN] = 0;
-    raw.c_cc[VTIME] = 0;
+    len = (uint16_t) format_number_u32(h->score, buf);
+    term_mem(spc80, 13 - (len - 1));
+    term_mem(buf, len - 1);
 
-    ioctl(fd, TCSETA, &raw);
-#endif
+    term_str("   Lv ");
 
-#ifdef HAVE_DUP2
-    dup2(fd, 0);
-    dup2(fd, 1);
-#else
-    close(0);
-    dup(fd);
+    if (h->level < 10)
+	term_ch(' ');
 
-    close(1);
-    dup(fd);
-#endif
+    term_num(h->level);
+    term_str("\033[m");
 }
 
 static int
-do_title_screen()
+do_title_screen(void)
 {
+    uint16_t n = high_score_count();
+    uint16_t i;
+
     /* Cursor off, clear screen. */
-    fputs("\033[?25l\033[2J", stdout);
-    move_to(40 - (23 / 2), 10);
-    printf("Terminal Tetris for Two");
-    move_to(40 - (42 / 2), 11);
-    printf("Press Q to quit, or any other key to play.");
-    fflush(stdout);
+    term_str("\033[?25l\033[2J");
+    term_move(40 - (23 / 2), 4);
+    term_str("Terminal Tetris for Two");
+
+    if (n > 0) {
+	term_move(40 - (11 / 2), 6);
+	term_str("HIGH SCORES");
+
+	for (i = 0; i < n; i++)
+	    draw_high_score(i, high_score_entry(i), (int16_t) i == last_placed);
+    } else {
+	term_move(40 - (28 / 2), 8);
+	term_str("No high scores recorded yet.");
+    }
+
+    term_move(40 - (42 / 2), 20);
+    term_str("Press Q to quit, or any other key to play.");
+    term_flush();
+
+    /* The highlight belongs to the screen just drawn, not to the next one. */
+    last_placed = -1;
 
     while (true) {
-        char c = 0;
-	if (read(0, &c, 1) > 0) {
-            if (c == 'q' || c == 'Q')
+	uint16_t key = term_getkey();
+
+	if (key != TERM_KEY_NONE) {
+            if (key == 'q' || key == 'Q')
                 return 1;
 
             return 0;
         }
 
-        sleep(1);
+        term_sleep(1);
     }
 
     return 0;
@@ -638,9 +732,24 @@ struct widget rng_widgets[] = {
     { -1, },
 };
 
+/* How many lines to dump on the other player for a Tetris. The index into this
+ * row is doubled to get the line count, so the choices are 0, 2, 4, 6, and 8.
+ * Four is selected by default because that is what the game did before the
+ * choice existed.
+ */
+struct widget garbage_widgets[] = {
+    { 42, 18, {  0,  1,  0,  0 }, false, false, "0" },
+    { 48, 18, {  0,  1,  0, -1 }, false, false, "2" },
+    { 54, 18, {  0,  1,  0, -1 }, true,  false, "4" },
+    { 60, 18, {  0,  1,  0, -1 }, false, false, "6" },
+    { 66, 18, {  0,  0,  0, -1 }, false, false, "8" },
+    {  1, 18, {  1,  1,  1,  1 }, false, false, "         Garbage lines per Tetris" },
+    { -1, },
+};
+
 struct widget start_widgets[] = {
-    { 29, 19, {  0,  1,  0,  0 }, true,  false, "Start" },
-    { 42, 19, {  0,  0,  0, -1 }, false, false, "Return to title" },
+    { 29, 21, {  0,  1,  0,  0 }, true,  false, "Start" },
+    { 42, 21, {  0,  0,  0, -1 }, false, false, "Return to title" },
     { -1, },
 };
 
@@ -649,27 +758,27 @@ draw_widget(const struct widget *w)
 {
     uint16_t len = strlen(w->text);
 
-    move_to(w->x, w->y);
+    term_move(w->x, w->y);
 
-    fputs(w->highlighted ? "\033[7m" : "\033[0m", stdout);
-    fwrite(spc80, 1, len + 4, stdout);
+    term_str(w->highlighted ? "\033[7m" : "\033[0m");
+    term_mem(spc80, len + 4);
 
-    move_to(w->x, w->y + 1);
-    fwrite(spc80, 1, 2, stdout);
-
-    if (w->selected != w->highlighted)
-        fputs(w->selected ? "\033[7m" : "\033[0m", stdout);
-
-    fputs(w->text, stdout);
+    term_move(w->x, w->y + 1);
+    term_mem(spc80, 2);
 
     if (w->selected != w->highlighted)
-        fputs(w->highlighted ? "\033[7m" : "\033[0m", stdout);
+        term_str(w->selected ? "\033[7m" : "\033[0m");
 
-    fwrite(spc80, 1, 2, stdout);
+    term_str(w->text);
 
-    move_to(w->x, w->y + 2);
+    if (w->selected != w->highlighted)
+        term_str(w->highlighted ? "\033[7m" : "\033[0m");
 
-    fwrite(spc80, 1, len + 4, stdout);
+    term_mem(spc80, 2);
+
+    term_move(w->x, w->y + 2);
+
+    term_mem(spc80, len + 4);
 }
 
 static void
@@ -730,27 +839,32 @@ do_menu_screen(struct game_mode *mode)
         level_widgets,
         players_widgets,
         rng_widgets,
+        garbage_widgets,
         start_widgets,
     };
     uint16_t m = 0;
 
     /* Cursor off, clear screen. */
-    fputs("\033[?25l\033[2J", stdout);
+    term_str("\033[?25l\033[2J");
 
-    move_to(2, 2);
-    printf("W-A-S-D to navigate a menu. Enter to select. Tab to skip.");
+    term_move(2, 2);
+    term_str("Arrows or W-A-S-D to move, up and down between rows.");
+    term_move(2, 3);
+    term_str("Enter or space to choose. Tab to skip a row.");
 
     copy_selected_to_highlighted(level_widgets);
     clear_highlighted(players_widgets);
     clear_highlighted(rng_widgets);
+    clear_highlighted(garbage_widgets);
     clear_highlighted(start_widgets);
 
     draw_widgets(level_widgets);
     draw_widgets(players_widgets);
     draw_widgets(rng_widgets);
+    draw_widgets(garbage_widgets);
     draw_widgets(start_widgets);
 
-    fflush(stdout);
+    term_flush();
 
     while (m < ARRAY_SIZE(menus)) {
         int16_t h = get_highlighted(menus[m]);
@@ -758,20 +872,34 @@ do_menu_screen(struct game_mode *mode)
         int16_t s = get_selected(menus[m]);
         int16_t old_s = s;
         uint16_t old_m = m;
-        char c = 0;
+        uint16_t key = term_getkey();
         bool redraw = false;
 
-	if (read(0, &c, 1) > 0) {
-            switch (c) {
+	if (key != TERM_KEY_NONE) {
+            switch (key) {
+            /* Up and down move within a row of choices where the row has
+             * somewhere to go -- the level grid is two rows deep -- and
+             * otherwise step between rows of the menu. That is what makes it
+             * possible to go back: before this, a row you had left, or skipped
+             * with Tab by accident, was gone for good and the only way to
+             * change it was to quit the game and start again.
+             */
             case 'w':
             case 'W':
-                menus[m][h].highlighted = false;
-                h += menus[m][h].move[0];
-                menus[m][h].highlighted = true;
+            case TERM_KEY_UP:
+                if (menus[m][h].move[0] != 0) {
+                    menus[m][h].highlighted = false;
+                    h += menus[m][h].move[0];
+                    menus[m][h].highlighted = true;
+                } else if (m > 0) {
+                    menus[m][h].highlighted = false;
+                    m--;
+                }
                 redraw = true;
                 break;
             case 'a':
             case 'A':
+            case TERM_KEY_LEFT:
                 menus[m][h].highlighted = false;
                 h += menus[m][h].move[3];
                 menus[m][h].highlighted = true;
@@ -779,13 +907,20 @@ do_menu_screen(struct game_mode *mode)
                 break;
             case 's':
             case 'S':
-                menus[m][h].highlighted = false;
-                h += menus[m][h].move[2];
-                menus[m][h].highlighted = true;
+            case TERM_KEY_DOWN:
+                if (menus[m][h].move[2] != 0) {
+                    menus[m][h].highlighted = false;
+                    h += menus[m][h].move[2];
+                    menus[m][h].highlighted = true;
+                } else if (m + 1 < ARRAY_SIZE(menus)) {
+                    menus[m][h].highlighted = false;
+                    m++;
+                }
                 redraw = true;
                 break;
             case 'd':
             case 'D':
+            case TERM_KEY_RIGHT:
                 menus[m][h].highlighted = false;
                 h += menus[m][h].move[1];
                 menus[m][h].highlighted = true;
@@ -796,8 +931,7 @@ do_menu_screen(struct game_mode *mode)
                 redraw = true;
                 m++;
                 break;
-            case '\n':
-            case '\r':
+            case TERM_KEY_ENTER:
             case ' ':
                 s = h;
 
@@ -823,16 +957,19 @@ do_menu_screen(struct game_mode *mode)
                     draw_widget(&menus[m][get_highlighted(menus[m])]);
                 }
 
-                fflush(stdout);
+                term_flush();
             }
         }
 
-        tick_sleep(1);
+        term_sleep(1);
     }
 
     mode->initial_level = get_selected(level_widgets);
     mode->num_players = get_selected(players_widgets);
     mode->rng_mode = get_selected(rng_widgets);
+
+    /* The choices are 0, 2, 4, 6, 8, so the index doubled is the line count. */
+    mode->tetris_garbage = get_selected(garbage_widgets) * 2;
 
     return get_selected(start_widgets) <= 0;
 }
@@ -848,32 +985,46 @@ do_two_player_screen(uint16_t *seed)
 
     draw_box(box_x, 7, 46, 7);
 
-    move_to(box_x + 3, 9);
-    printf("\033(BConnecting to other player...");
+    term_move(box_x + 3, 9);
+    term_str("\033(BConnecting to other player...");
 
-    fflush(stdout);
+    term_flush();
 
-    move_to(box_x + 3 + 30, 9);
+    term_move(box_x + 3 + 30, 9);
 
     if (connect_to_other_game(seed) < 0) {
-        printf("failed.");
-        fflush(stdout);
+        term_str("failed.");
+        term_move(box_x + 3, 11);
+        term_str("Press a key to return to the title screen.");
+        term_flush();
+
+        /* Wait for an acknowledgement rather than dropping straight back to
+         * the title screen, so the reason for the failure stays on screen
+         * long enough to read.
+         */
+        for (i = 0; i < 1800; i++) {
+            if (term_getkey() != TERM_KEY_NONE)
+                break;
+
+            term_sleep(1);
+        }
+
+        return -1;
     }
 
-    printf("connected.");
-    move_to(box_x + 3, 10);
-    printf("Press any key when ready to play.");
-    fflush(stdout);
+    term_str("connected.");
+    term_move(box_x + 3, 10);
+    term_str("Press any key when ready to play.");
+    term_flush();
 
     for (i = 0; i < 1800; i++) {
-        char c;
-	if (read(0, &c, 1) > 0) {
+	if (term_getkey() != TERM_KEY_NONE) {
             i_am_ready = true;
 
             if (!they_are_ready) {
-                move_to(box_x + 3, 10);
-                printf("Waiting for the other player... ");
-                fflush(stdout);
+                term_move(box_x + 3, 10);
+                term_str("Waiting for the other player... ");
+                term_flush();
             }
 
             send_ready();
@@ -884,9 +1035,9 @@ do_two_player_screen(uint16_t *seed)
                 they_are_ready = true;
 
                 if (!i_am_ready) {
-                    move_to(box_x + 3, 11);
-                    printf("(Other player is ready.)");
-                    fflush(stdout);
+                    term_move(box_x + 3, 11);
+                    term_str("(Other player is ready.)");
+                    term_flush();
                 }
             }
         }
@@ -894,33 +1045,33 @@ do_two_player_screen(uint16_t *seed)
         if (i_am_ready && they_are_ready)
             break;
 
-        tick_sleep(1);
+        term_sleep(1);
     }
 
     if (i == 1800)
         return -1;
 
-    move_to(box_x + 3, 9);
-    printf("                                        ");
-    move_to(box_x + 3, 10);
-    printf("3...                                    ");
-    move_to(box_x + 3, 11);
-    printf("                                        ");
+    term_move(box_x + 3, 9);
+    term_str("                                        ");
+    term_move(box_x + 3, 10);
+    term_str("3...                                    ");
+    term_move(box_x + 3, 11);
+    term_str("                                        ");
 
-    fflush(stdout);
-    sleep(1);
-    move_to(box_x + 3 + 5, 10);
-    printf("2...");
-    fflush(stdout);
-    sleep(1);
-    move_to(box_x + 3 + 10, 10);
-    printf("1...");
-    fflush(stdout);
-    sleep(1);
-    move_to(box_x + 3 + 15, 10);
-    printf("TETRIS!!!");
-    fflush(stdout);
-    sleep(1);
+    term_flush();
+    term_sleep(60);
+    term_move(box_x + 3 + 5, 10);
+    term_str("2...");
+    term_flush();
+    term_sleep(60);
+    term_move(box_x + 3 + 10, 10);
+    term_str("1...");
+    term_flush();
+    term_sleep(60);
+    term_move(box_x + 3 + 15, 10);
+    term_str("TETRIS!!!");
+    term_flush();
+    term_sleep(60);
 
     return 0;
 }
@@ -981,12 +1132,15 @@ enum game_state {
     close_window,
     waiting_other_game_over,
     waiting_game_over,
-    game_over,
+
+    /* A trailing comma here would be C99. DEC C in C89 mode rejects it. */
+    game_over
 };
 
 static void
-play_game(uint16_t initial_level, uint16_t seed, bool two_player)
+play_game(const struct game_mode *mode, uint16_t seed)
 {
+    const bool two_player = mode->num_players == 2;
     uint16_t well[WELL_SIZE];
     uint16_t piece_counts[7];
     struct garbage_state gs;
@@ -998,15 +1152,27 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
     uint16_t old_x = 0;
     uint16_t old_y = 0xffff;
     uint16_t old_rotation = 0;
-    uint16_t level = initial_level;
+    uint16_t level = mode->initial_level;
     uint16_t delay_reset = delay_for_level[level];
     uint16_t delay = delay_reset;
     uint16_t lines = 0;
     uint32_t score = 0;
     uint32_t their_score = 0;
+    uint16_t their_lines = 0;
     bool their_game_over = false;
     bool prev_was_tetris = false;
     uint16_t garbage_lines = 0;
+
+    /* Pausing is a one player courtesy. Stopping the clock in a two player
+     * game would just be a way of stealing thinking time.
+     */
+    bool paused = false;
+
+    /* How many whole hundreds of points behind the player was when last
+     * taunted, and how long the taunt has left on screen.
+     */
+    uint16_t taunt_step = 0;
+    int16_t taunt_timer = 0;
 
     int16_t send_score_delay = 60;
 
@@ -1028,7 +1194,7 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
     game_init_well_state(well);
 
     /* Cursor off, clear screen. */
-    fputs("\033[?25l\033[2J", stdout);
+    term_str("\033[?25l\033[2J");
 
     next_piece = select_piece(&rngs);
     piece = next_piece;
@@ -1036,9 +1202,15 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
     memset(piece_counts, 0, sizeof(piece_counts));
     piece_counts[piece - all_pieces]++;
 
-    draw_well_from_scratch(well, piece_counts, 0);
+    draw_well_from_scratch(well, piece_counts, two_player);
     draw_controls();
-    draw_score(score, score, lines, level);
+    draw_score(score, MAX2(score, high_score_best()), lines, level);
+
+    if (two_player) {
+	draw_their_stats(their_score, their_lines);
+	draw_lead(score, their_score);
+    }
+
     draw_piece(piece, x, y, rotation);
 
     state = spawn_piece;
@@ -1046,27 +1218,56 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
         bool redraw_piece = false;
         bool redraw_score = false;
         struct tetris_message tm;
-        char c = 0;
+        uint16_t key = term_getkey();
+
+	/* Pausing stops the clock entirely: no falling, no locking, and no
+	 * messages acted on. Only offered in a one player game.
+	 */
+	if (paused) {
+	    if (key == 'p' || key == 'P' || key == ' ') {
+		paused = false;
+
+		draw_well_from_scratch(well, piece_counts, two_player);
+		draw_score(score, MAX2(MAX2(score, their_score), high_score_best()),
+                       lines, level);
+		draw_piece(piece, x, y, rotation);
+		term_flush();
+	    }
+
+	    term_sleep(1);
+	    continue;
+	}
+
+	if ((key == 'p' || key == 'P') && !two_player) {
+	    paused = true;
+	    draw_paused();
+	    term_flush();
+	    term_sleep(1);
+	    continue;
+	}
 
 	old_x = x;
 	old_y = y;
 	old_rotation = rotation;
 
-	if (read(0, &c, 1) > 0) {
-	    switch (c) {
+	if (key != TERM_KEY_NONE) {
+	    switch (key) {
             case 'a':
             case 'A':
+            case TERM_KEY_LEFT:
 		if (x > 0)
 		    x--;
 		break;
 
             case 'd':
             case 'D':
+            case TERM_KEY_RIGHT:
 		x++;
 		break;
 
             case 's':
-            case 'S': {
+            case 'S':
+            case TERM_KEY_DOWN: {
                 if (state < hard_drop)
                     state = hard_drop;
 
@@ -1076,8 +1277,14 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
             case 'e':
             case 'q':
             case 'E':
-            case 'Q': {
-		int16_t dir = c == 'e' ? 1 : -1;
+            case 'Q':
+            case TERM_KEY_UP: {
+		/* Up is clockwise, matching every modern Tetris. Testing for
+		 * 'e' alone used to send the upper case 'E' the wrong way.
+		 */
+		bool clockwise = key == 'e' || key == 'E' ||
+		                key == TERM_KEY_UP;
+		int16_t dir = clockwise ? 1 : -1;
 		int16_t delta;
 
 		rotation = (rotation + dir) & 3;
@@ -1089,8 +1296,8 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
 
 	    case 'r':
 	    case 'R':
-		draw_well_from_scratch(well, piece_counts, lines);
-		fflush(stdout);
+		draw_well_from_scratch(well, piece_counts, two_player);
+		term_flush();
 		break;
 	    }
 	}
@@ -1156,7 +1363,17 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
                 redraw_score = true;
 
                 if (two_player) {
-                    send_score(score, garbage_for_lines[idx]);
+                    uint16_t garbage = garbage_for_lines[idx];
+
+                    /* A Tetris sends whatever the menu was set to rather than
+                     * the fixed four. The back-to-back bonus rides on top of
+                     * it, as it does for the smaller clears.
+                     */
+                    if (complete_count == 4)
+                        garbage = mode->tetris_garbage +
+                                  (idx == 9 ? 1 : 0);
+
+                    send_score(score, garbage, lines, level);
                     send_score_delay = 60;
                 }
 	    } else {
@@ -1189,7 +1406,7 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
         case clearing_lines:
             if (delay == 0) {
 		game_remove_lines(well, complete, complete_count);
-		draw_well_from_scratch(well, piece_counts, lines);
+		draw_well_from_scratch(well, piece_counts, two_player);
 
                 state = spawn_piece;
                 redraw_score = true;
@@ -1218,7 +1435,7 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
 
            if (garbage_lines > 0) {
                game_insert_garbage(well, garbage_lines, &gs);
-               draw_well_from_scratch(well, piece_counts, lines);
+               draw_well_from_scratch(well, piece_counts, two_player);
                garbage_lines = 0;
            }
 
@@ -1242,26 +1459,44 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
         case close_window:
             y = old_y;
 
-            if (delay <= 0) {
+            /* delay is unsigned, so "<= 0" only ever meant "== 0". It works
+             * because delay is always set to a positive value and counted
+             * down to exactly zero, but saying so plainly keeps the next
+             * reader (and DEC C, which warns about it) from wondering.
+             */
+            if (delay == 0) {
                 if (y < 23) {
-                    move_to(22, y);
-                    printf("====================");
-                    fflush(stdout);
+                    term_move(22, y);
+                    term_str("====================");
+                    term_flush();
 
                     delay = 7;
                     y++;
                 } else {
+                    /* Offer the score to the table once the curtain has
+                     * finished coming down. The result is remembered so the
+                     * title screen can pick the new row out.
+                     */
+                    last_placed = high_score_add(score, lines, level);
+
                     if (two_player) {
                         draw_final_scores(score, their_score, their_game_over);
                         state = waiting_other_game_over;
                     } else {
-                        move_to(22, 13);
-                        printf("Press a key to exit.");
+                        if (last_placed >= 0) {
+                            term_move(22, 11);
+                            term_str("\033[7m HIGH SCORE  No. ");
+                            term_num((uint16_t) (last_placed + 1));
+                            term_str(" \033[m");
+                        }
+
+                        term_move(22, 13);
+                        term_str("Press a key to exit.");
 
                         state = waiting_game_over;
                     }
 
-                    fflush(stdout);
+                    term_flush();
                 }
             }
             break;
@@ -1272,7 +1507,7 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
             break;
 
         case waiting_game_over:
-            if (c != 0)
+            if (key != TERM_KEY_NONE)
                 state = game_over;
             break;
 
@@ -1287,6 +1522,7 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
                  */
                 their_score = tm.msg_data[0];
                 garbage_lines += tm.msg_data[1];
+                their_lines = (uint16_t) tm.msg_data[2];
                 redraw_score = true;
             } else if (tm.msg_type == MY_GAME_OVER) {
                 their_game_over = true;
@@ -1294,8 +1530,39 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
             }
         }
 
+        /* Every hundred points the other player gets ahead, say so. The step
+         * is remembered so one taunt is produced per hundred rather than one
+         * per tick, and it resets on catching up so the next slide earns a
+         * fresh set.
+         */
+        if (two_player) {
+            if (their_score > score) {
+                uint16_t behind = (uint16_t) ((their_score - score) / 100u);
+
+                if (behind > taunt_step) {
+                    taunt_step = behind;
+                    draw_taunt(behind - 1);
+                    taunt_timer = 3 * 60;
+                    redraw_score = true;
+                }
+            } else if (taunt_step != 0) {
+                taunt_step = 0;
+            }
+
+            if (taunt_timer > 0 && --taunt_timer == 0) {
+                erase_taunt();
+                term_flush();
+            }
+        }
+
         if (redraw_score) {
-            draw_score(score, MAX2(score, their_score), lines, level);
+            draw_score(score, MAX2(MAX2(score, their_score), high_score_best()),
+                       lines, level);
+
+            if (two_player) {
+                draw_their_stats(their_score, their_lines);
+                draw_lead(score, their_score);
+            }
 
             if (two_player && (state == waiting_other_game_over ||
                                state == waiting_game_over)) {
@@ -1312,14 +1579,14 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
          * about once per second.
          */
         if (two_player && --send_score_delay < 0) {
-            send_score(score, 0);
+            send_score(score, 0, lines, level);
             send_score_delay = 60;
         }
 
         if (redraw_score || redraw_piece)
-            fflush(stdout);
+            term_flush();
 
-	tick_sleep(1);
+	term_sleep(1);
     }
 
     return;
@@ -1328,7 +1595,8 @@ play_game(uint16_t initial_level, uint16_t seed, bool two_player)
 int
 main(int argc, char **argv)
 {
-    init_file_io();
+    term_init();
+    high_score_load();
 
     while (true) {
         struct game_mode mode;
@@ -1337,8 +1605,7 @@ main(int argc, char **argv)
             break;
 
         if (do_menu_screen(&mode)) {
-            struct tms t;
-            uint16_t seed = times(&t);
+            uint16_t seed = term_seed();
 
             if (mode.num_players == 2) {
                 /* If the connection fails for any reason, go back to the title
@@ -1348,12 +1615,15 @@ main(int argc, char **argv)
                     continue;
             }
 
-            play_game(mode.initial_level, seed, mode.num_players == 2);
+            play_game(&mode, seed);
         }
     }
 
     fully_disconnect();
-    fputs("\033[24;0f", stdout);
-    fputs("\033[?25h", stdout);
+
+    /* term_fini() puts the display back and flushes. Doing it there rather
+     * than here means it also happens when the image exits some other way.
+     */
+    term_fini();
     return 0;
 }
