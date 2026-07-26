@@ -42,6 +42,8 @@ this long dead project. What would an implementation of terminal Tetris look
 like for a very low powered Unix system? How many modern Tetris quality-of-life
 improvements could be added? That is this project.
 
+— Ian D. Romanick
+
 This repository carries that work forward with an OpenVMS port.
 
 ## Requirements
