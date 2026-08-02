@@ -22,6 +22,7 @@
 
 #include "high_score.h"
 #include "term_io.h"
+#include "notify.h"
 
 static struct high_score table[HIGH_SCORE_COUNT];
 static uint16_t count = 0;
@@ -225,8 +226,30 @@ high_score_file(void)
     return choose_file();
 }
 
+bool
+high_score_would_place(uint32_t score)
+{
+    uint16_t at;
+
+    if (score == 0)
+	return false;
+
+    /* Re-read, for the same reason high_score_add() does: on a shared file
+     * somebody else may have played since this game started.
+     */
+    high_score_load();
+
+    for (at = 0; at < count; at++) {
+	if (score > table[at].score)
+	    return true;
+    }
+
+    return count < HIGH_SCORE_COUNT;
+}
+
 int16_t
-high_score_add(uint32_t score, uint16_t lines, uint16_t level)
+high_score_add(uint32_t score, uint16_t lines, uint16_t level,
+	       const char *name)
 {
     const char *who;
     uint16_t at;
@@ -260,7 +283,8 @@ high_score_add(uint32_t score, uint16_t lines, uint16_t level)
     table[at].lines = lines;
     table[at].level = level;
 
-    who = term_user_name();
+    /* What the player typed, not who they are logged in as. */
+    who = (name != NULL && name[0] != '\0') ? name : term_user_name();
 
     for (k = 0; k < HIGH_SCORE_NAME_LEN - 1 && who[k] != '\0'; k++) {
 	/* Blanks would run the fields together when the file is read back. */
@@ -273,6 +297,33 @@ high_score_add(uint32_t score, uint16_t lines, uint16_t level)
 	strcpy(table[at].name, "PLAYER");
 
     high_score_save();
+
+    /* Tell the scoreboard hub, if one is listening. Cannot block and cannot
+     * fail in any way this function needs to report: the table above is
+     * already written, and a game with no hub in sight behaves exactly as it
+     * always did. See notify.h.
+     *
+     * The detail string is what the board shows beside the score. Built by
+     * hand because there is no printf anywhere in this program.
+     */
+    {
+	char detail[SCORE_DETAIL_LEN];
+	uint16_t d = 0;
+	uint16_t lv = level;
+
+	detail[d++] = 'L';
+	detail[d++] = 'E';
+	detail[d++] = 'V';
+	detail[d++] = 'E';
+	detail[d++] = 'L';
+	detail[d++] = ' ';
+	if (lv >= 10)
+	    detail[d++] = (char) ('0' + (lv / 10) % 10);
+	detail[d++] = (char) ('0' + lv % 10);
+	detail[d] = '\0';
+
+	notify_placed("TETRIS", (long) score, table[at].name, detail, (int) at);
+    }
 
     return (int16_t) at;
 }

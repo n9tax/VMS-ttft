@@ -29,8 +29,10 @@
 #include <lib$routines.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "term_io.h"
+#include "scoreproto.h"
 
 /* I/O status block.
  *
@@ -388,3 +390,21 @@ term_seed(void)
 }
 
 #endif /* VMS */
+
+/* Where the scoreboard hub publishes its mailbox name. SYS$LOGIN: by default,
+ * which is right when the hub and the games share one login -- how a show is
+ * run. Override with SCORE$RDV if they ever run under different accounts.
+ */
+const char *
+score_rdv_path(void)
+{
+    static char buf[256];
+    const char *p = getenv("SCORE$RDV");
+
+    if (p != NULL && *p != '\0')
+	return p;
+
+    strcpy(buf, "SYS$LOGIN:");
+    strcat(buf, SCORE_RENDEZVOUS);
+    return buf;
+}

@@ -57,7 +57,17 @@ extern uint32_t high_score_best(void);
 /* Offer a score to the table, writing the file back out if it places.
  * Returns the position it took, or -1 if it did not make the table.
  */
-extern int16_t high_score_add(uint32_t score, uint16_t lines, uint16_t level);
+/* Would this score make the table? Ask before prompting for a name, so the
+ * player is only interrupted when they have earned it.
+ */
+extern bool high_score_would_place(uint32_t score);
+
+/* `name` is what the player typed. It used to be taken from the VMS username,
+ * which is wrong the moment a machine is set up for a show: everybody shares
+ * one login, so every score on the board would carry the same name.
+ */
+extern int16_t high_score_add(uint32_t score, uint16_t lines, uint16_t level,
+			      const char *name);
 
 /* Which file the scores are being kept in, or NULL if none could be opened.
  * For reporting only.

@@ -74,6 +74,52 @@ struct game_mode {
     uint16_t tetris_garbage;
 };
 
+
+/* Ask the player to type a name for the score table.
+ *
+ * Needed because a show runs on one shared login: taking the name from
+ * term_user_name() would put the same one against every score on the board.
+ *
+ * Return confirms, which is the one job VMS_dev_notes/TERMINAL_KEYS.md says it
+ * is safe for -- a poor key for a timed game action, but this is neither.
+ * Space is refused: the score file keeps the name in a whitespace-delimited
+ * field, and on a keyboard where space is a game key it arrives here by
+ * accident.
+ */
+static void
+read_player_name(char *buf, uint16_t max)
+{
+    uint16_t n = 0;
+
+    buf[0] = '\0';
+
+    for (;;) {
+	uint16_t k;
+	uint16_t i;
+
+	term_move(28, 13);
+	term_str("NAME: ");
+	term_str(buf);
+	for (i = n; i < max; i++)
+	    term_ch('_');
+	term_flush();
+
+	k = term_getkey();
+
+	if (k == TERM_KEY_ENTER)
+	    break;
+	if (k == 8 || k == 127) {
+	    if (n > 0)
+		buf[--n] = '\0';
+	    continue;
+	}
+	if (k > 32 && k < 127 && n < max) {
+	    buf[n++] = (char) k;
+	    buf[n] = '\0';
+	}
+    }
+}
+
 static const char q80[] =
     "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
@@ -1477,7 +1523,20 @@ play_game(const struct game_mode *mode, uint16_t seed)
                      * finished coming down. The result is remembered so the
                      * title screen can pick the new row out.
                      */
-                    last_placed = high_score_add(score, lines, level);
+                    {
+                        /* Only interrupt the player if the score earned it.
+                         * Being asked for a name when you did not place is the
+                         * small wrongness that makes a game feel unfinished --
+                         * and at a show it is a queue of people waiting while
+                         * somebody types. */
+                        char who[HIGH_SCORE_NAME_LEN];
+
+                        who[0] = '\0';
+                        if (high_score_would_place(score))
+                            read_player_name(who, HIGH_SCORE_NAME_LEN - 1);
+
+                        last_placed = high_score_add(score, lines, level, who);
+                    }
 
                     if (two_player) {
                         draw_final_scores(score, their_score, their_game_over);

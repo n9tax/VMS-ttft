@@ -37,6 +37,7 @@
 #include <sys/times.h>
 
 #include "term_io.h"
+#include "scoreproto.h"
 
 static int tty_fd = -1;
 static bool tty_modified = false;
@@ -241,3 +242,21 @@ term_seed(void)
 }
 
 #endif /* !VMS */
+
+/* The development twin of the VMS version. */
+const char *
+score_rdv_path(void)
+{
+    static char buf[256];
+    const char *p = getenv("SCORE_RDV");
+    const char *d = getenv("SCORE_DIR");
+
+    if (p != NULL && *p != '\0')
+	return p;
+
+    strcpy(buf, (d != NULL && *d != '\0') ? d : ".");
+    if (buf[strlen(buf) - 1] != '/')
+	strcat(buf, "/");
+    strcat(buf, SCORE_RENDEZVOUS);
+    return buf;
+}

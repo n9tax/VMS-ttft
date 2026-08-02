@@ -116,6 +116,13 @@ extern const char *term_user_name(void);
  */
 extern uint16_t term_score_files(const char **paths, uint16_t max);
 
+/* The full path of the scoreboard hub's rendezvous file, where it publishes
+ * the mailbox name that scores are sent to. Read-only as far as this game is
+ * concerned: if the file is missing, no scoreboard is running and nothing
+ * happens. See notify.h -- every failure on that path is deliberately silent.
+ */
+extern const char *score_rdv_path(void);
+
 /* Internal: implemented by each platform backend, called only by term_flush().
  * Not for use by game code.
  */
