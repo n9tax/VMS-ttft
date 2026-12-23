@@ -34,6 +34,11 @@
 #include "term_io.h"
 #include "scoreproto.h"
 
+/* See term_io.h. The driver eats the ESC of a cursor key
+ * when TT$M_ESCAPE is set, and term_init() clearing it is not relied on.
+ */
+const bool term_esc_dropped = true;
+
 /* I/O status block.
  *
  * For a terminal read the last two words matter as much as the first two. The
@@ -263,7 +268,7 @@ time_diff(const unsigned int *a, const unsigned int *b, unsigned int *out)
     return true;
 }
 
-void
+uint16_t
 term_sleep(uint16_t ticks)
 {
     unsigned int now[2];
@@ -271,7 +276,7 @@ term_sleep(uint16_t ticks)
     float seconds;
 
     if (ticks == 0)
-	return;
+	return 0;
 
     /* Sleep until an absolute deadline rather than for a fixed duration.
      *
@@ -308,11 +313,13 @@ term_sleep(uint16_t ticks)
     if (!time_diff(tick_due, now, remain) || remain[1] != 0) {
 	tick_due[0] = now[0];
 	tick_due[1] = now[1];
-	return;
+	return ticks;
     }
 
     seconds = (float) remain[0] / 10000000.0F;
     lib$wait(&seconds);
+
+    return ticks;
 }
 
 /* Where this game's own table goes. Nothing is shared for writing: the

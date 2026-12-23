@@ -96,6 +96,7 @@ static void
 read_player_name(char *buf, uint16_t max)
 {
     uint16_t n = 0;
+    bool dirty = true;
 
     buf[0] = '\0';
 
@@ -103,25 +104,40 @@ read_player_name(char *buf, uint16_t max)
 	uint16_t k;
 	uint16_t i;
 
-	term_move(28, 13);
-	term_str("NAME: ");
-	term_str(buf);
-	for (i = n; i < max; i++)
-	    term_ch('_');
-	term_flush();
+	/* Redraw only when the name changed, and wait a tick between polls,
+	 * like every other input loop here. This one used to repaint the
+	 * field on every pass, which kept a 9600 baud line saturated for as
+	 * long as the player took to type.
+	 */
+	if (dirty) {
+	    term_move(28, 13);
+	    term_str("NAME: ");
+	    term_str(buf);
+	    for (i = n; i < max; i++)
+		term_ch('_');
+	    term_flush();
+	    dirty = false;
+	}
 
 	k = term_getkey();
 
+	if (k == TERM_KEY_NONE) {
+	    term_sleep(1);
+	    continue;
+	}
 	if (k == TERM_KEY_ENTER)
 	    break;
 	if (k == 8 || k == 127) {
-	    if (n > 0)
+	    if (n > 0) {
 		buf[--n] = '\0';
+		dirty = true;
+	    }
 	    continue;
 	}
 	if (k > 32 && k < 127 && n < max) {
 	    buf[n++] = (char) k;
 	    buf[n] = '\0';
+	    dirty = true;
 	}
     }
 }
@@ -1227,10 +1243,21 @@ play_game(const struct game_mode *mode, uint16_t seed)
 
     int16_t send_score_delay = 60;
 
+    /* Ticks that really went by during the last pass round the loop, as
+     * term_sleep() reports them. Always 1 where drawing keeps up with the
+     * clock. On a slow terminal line it is more, and gravity and the hard
+     * drop move the piece further per frame to make up for it, so the game
+     * plays at its proper speed instead of the speed of the wire.
+     */
+    uint16_t elapsed = 1;
+
+    /* Ticks owed to gravity beyond the moment the next row was due. */
+    uint16_t late = 0;
+
     int16_t lines_next_level = 10 * (level + 1);
 
     uint16_t complete[4];
-    uint16_t complete_count;
+    uint16_t complete_count = 0;	/* set in lock_piece before clearing_lines reads it */
 
     const struct tetromino *next_piece;
     const struct tetromino *piece;
@@ -1285,7 +1312,11 @@ play_game(const struct game_mode *mode, uint16_t seed)
 		term_flush();
 	    }
 
+	    /* Time spent paused, or redrawing on the way out, is not game
+	     * time: it must not come back as rows the piece owes.
+	     */
 	    term_sleep(1);
+	    elapsed = 1;
 	    continue;
 	}
 
@@ -1294,6 +1325,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
 	    draw_paused();
 	    term_flush();
 	    term_sleep(1);
+	    elapsed = 1;
 	    continue;
 	}
 
@@ -1353,7 +1385,16 @@ play_game(const struct game_mode *mode, uint16_t seed)
 	    }
 	}
 
-        delay--;
+        /* Count down by the time that really passed. delay is unsigned and
+         * every state waits for it to reach exactly zero, so it stops there;
+         * whatever went past zero is kept in late for gravity to pay out.
+         */
+        if (elapsed > delay) {
+            late += elapsed - delay;
+            delay = 0;
+        } else {
+            delay -= elapsed;
+        }
 
         switch (state) {
         case normal:
@@ -1368,14 +1409,40 @@ play_game(const struct game_mode *mode, uint16_t seed)
             }
 
             if (state == drop_one) {
-                if (!game_can_do(well, piece->f[rotation].mask, x, ++y)) {
-                    y--;
+                /* One row is due, plus one for every further delay_reset + 1
+                 * ticks the loop fell behind (a row every delay_reset + 1
+                 * ticks is the speed when it keeps up). Any remainder comes
+                 * off the wait for the next row.
+                 */
+                uint16_t rows = 1;
+                uint16_t moved = 0;
+
+                if (late > 0)
+                    late--;
+                while (late > delay_reset) {
+                    late -= delay_reset + 1;
+                    rows++;
+                }
+
+                while (moved < rows &&
+                       game_can_do(well, piece->f[rotation].mask, x, y + 1)) {
+                    y++;
+                    moved++;
+                }
+
+                if (moved == 0) {
+                    /* Already resting on something: lock, as before. */
                     state = lock_piece;
                 } else {
+                    /* Landing part way through a catch-up does not lock the
+                     * piece. The player sees it land and gets the usual one
+                     * row's grace to slide it, as if the frames had kept up.
+                     */
                     redraw_piece = true;
                     state = normal;
-                    delay = delay_reset;
+                    delay = delay_reset - late;
                 }
+                late = 0;
             } else if (delay == 0) {
                 state = drop_one;
             }
@@ -1398,7 +1465,12 @@ play_game(const struct game_mode *mode, uint16_t seed)
 		 * Multiplying by level alone scored every clear at level 0 as
 		 * nothing, and the only points on the board came from hard drops.
 		 */
-		score += (level + 1) * points_for_lines[idx];
+		/* Widen before multiplying. Both operands are 16 bits, and
+		 * where int is 16 bits (the PDP-11) the product is computed
+		 * in unsigned int and wraps at 65536 before it ever reaches
+		 * the 32-bit score: a back-to-back Tetris from level 54 on.
+		 */
+		score += (uint32_t) (level + 1) * points_for_lines[idx];
 		prev_was_tetris = complete_count == 4;
 
 		lines_next_level -= complete_count;
@@ -1444,15 +1516,21 @@ play_game(const struct game_mode *mode, uint16_t seed)
 
             /* Similar to drop_one except the game stays in this state until
              * transitioning to lock_piece. Also accumulate points along the
-             * way.
+             * way. The drop falls a row per tick, so a frame that took
+             * several ticks to draw moves it several rows.
              */
-            score += 2;
-	    if (!game_can_do(well, piece->f[rotation].mask, x, ++y)) {
-                score -= 2;
-		y--;
-                state = lock_piece;
-            } else {
-                redraw_piece = true;
+            {
+                uint16_t n;
+
+                for (n = 0; n < elapsed; n++) {
+                    if (!game_can_do(well, piece->f[rotation].mask, x, y + 1)) {
+                        state = lock_piece;
+                        break;
+                    }
+                    y++;
+                    score += 2;
+                    redraw_piece = true;
+                }
             }
 
             redraw_score = true;
@@ -1485,6 +1563,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
 	    next_piece = select_piece(&rngs);
 
             delay = delay_reset;
+            late = 0;
             state = normal;
             redraw_piece = true;
 
@@ -1667,7 +1746,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
         if (redraw_score || redraw_piece)
             term_flush();
 
-	term_sleep(1);
+	elapsed = term_sleep(1);
     }
 
     return;

@@ -39,6 +39,11 @@
 #include "term_io.h"
 #include "scoreproto.h"
 
+/* See term_io.h. A UNIX tty passes ESC through, but this keeps the
+ * decoder behaving as it always has here.
+ */
+const bool term_esc_dropped = true;
+
 static int tty_fd = -1;
 static bool tty_modified = false;
 
@@ -162,7 +167,7 @@ term_getch(char *c)
     return read(0, c, 1) > 0;
 }
 
-void
+uint16_t
 term_sleep(uint16_t ticks)
 {
 #if defined linux
@@ -184,6 +189,8 @@ term_sleep(uint16_t ticks)
     while (times(&tm) < x)
 	;
 #endif
+
+    return ticks;
 }
 
 /* The development twin of the VMS version: SCORE_DIR, then the current

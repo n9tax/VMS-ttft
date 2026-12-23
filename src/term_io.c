@@ -143,13 +143,26 @@ term_move(uint16_t x, uint16_t y)
 
 static uint8_t esc_state = ESC_NONE;
 
+/* Set when ESC_INTRO was entered on a bare '[' or 'O' with no ESC before it,
+ * and which of the two it was. See the ESC_INTRO case.
+ */
+static bool esc_bare = false;
+static char esc_intro = 0;
+
+/* One character read but not yet handed out; -1 when empty. */
+static int16_t pending = -1;
+
 uint16_t
 term_getkey(void)
 {
     char c;
 
-    if (!term_getch(&c))
+    if (pending >= 0) {
+	c = (char) pending;
+	pending = -1;
+    } else if (!term_getch(&c)) {
 	return TERM_KEY_NONE;
+    }
 
     switch (esc_state) {
     case ESC_NONE:
@@ -170,8 +183,10 @@ term_getkey(void)
 	 * them as introducers in their own right costs nothing and makes the
 	 * arrows work whether or not the escape survives the trip.
 	 */
-	if (c == '[' || c == 'O') {
+	if (term_esc_dropped && (c == '[' || c == 'O')) {
 	    esc_state = ESC_INTRO;
+	    esc_bare = true;
+	    esc_intro = c;
 	    return TERM_KEY_NONE;
 	}
 	break;
@@ -182,6 +197,7 @@ term_getkey(void)
 	 */
 	if (c == '[' || c == 'O') {
 	    esc_state = ESC_INTRO;
+	    esc_bare = false;
 	    return TERM_KEY_NONE;
 	}
 
@@ -227,6 +243,19 @@ term_getkey(void)
 	    /* ESC O M is the keypad ENTER. */
 	    return TERM_KEY_ENTER;
 	default:
+	    /* A bare '[' or 'O' that turned out not to start a cursor key was
+	     * just a letter being typed -- the name prompt at the end of a
+	     * game takes letters, and swallowing them there lost the O and
+	     * the letter after it, so JOE came out as J. Hand back the
+	     * introducer now and the character that followed it next time.
+	     * The cost is that the pairs OA..OD, OM and [A..[D still read as
+	     * keys, which is the price of the ESC-less VMS workaround above.
+	     */
+	    if (esc_bare) {
+		pending = (int16_t) (unsigned char) c;
+		return (uint16_t) (unsigned char) esc_intro;
+	    }
+
 	    /* Some other sequence, a function key most likely. Ignore it
 	     * rather than letting its final character act as a keystroke.
 	     */

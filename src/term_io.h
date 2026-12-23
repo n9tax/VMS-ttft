@@ -86,14 +86,28 @@ extern bool term_getch(char *c);
  */
 extern uint16_t term_getkey(void);
 
+/* Whether this platform's terminal driver can swallow the ESC in front of a
+ * cursor key, delivering a left arrow as a bare '[' 'D'. VMS can (see
+ * term_vms.c), and then term_getkey() has to treat a bare '[' or 'O' as the
+ * start of a sequence -- which costs the letter pairs OA..OD and OM when a
+ * name is being typed. Where ESC always arrives, as on RT-11, the backend
+ * sets this false and those letters type normally. Each backend defines it.
+ */
+extern const bool term_esc_dropped;
+
 /* Wait for the given number of 1/60th second ticks.
  *
  * On VMS the system clock granularity is 10ms, so a tick is rounded up to the
  * next clock tick and the game runs a little slower than 60Hz. This is
  * preferable to the busy-wait the non-Linux UNIX path uses, which would be
  * antisocial on a timesharing VAX.
+ *
+ * Returns how many ticks have really passed since the previous call's wait
+ * ended, which is never less than asked. A backend that cannot tell simply
+ * returns ticks. One that can (RT-11) returns more when drawing the last
+ * frame overran, so the game can catch up instead of slowing down.
  */
-extern void term_sleep(uint16_t ticks);
+extern uint16_t term_sleep(uint16_t ticks);
 
 /* A value with enough per-invocation variation to seed the piece randomizer. */
 extern uint16_t term_seed(void);
