@@ -92,8 +92,7 @@ $ @SYS$UPDATE:VMSINSTAL TTFT010 device:[directory]
 ```
 
 Add `OPTIONS N` to that line to read the release notes first. The image goes
-into `SYS$SYSTEM`, and the installer creates a world-writable high score file
-alongside it. Then:
+into `SYS$SYSTEM`. Then:
 
 ```
 $ TTFT :== $SYS$SYSTEM:TTFT.EXE
@@ -150,24 +149,23 @@ players on different accounts.
 
 ## High scores
 
-A ten-entry table is shown on the title screen, with the name taken from
-whoever is logged in. Three locations are tried in turn and the first one the
-player can write is used, so the table is machine-wide where that is possible
-and personal where it is not:
+An eight-entry table is shown on the title screen. A score that places asks
+for a name; one that does not is not interrupted.
+
+The table is kept the same way every game in the VAX arcade keeps its own, so
+the scoreboard hub can read it: a file called `TETRIS.SCORES` in the first of
+these directories the player can write —
 
 | | UNIX | OpenVMS |
 |---|---|---|
-| 1 | `$TTFT_SCORES` | `TTFT$SCORES` |
-| 2 | `/var/games/ttft.scores` | `SYS$COMMON:[SYSEXE]TTFT.SCORES` |
-| 3 | `$HOME/.ttft.scores` | `SYS$LOGIN:TTFT.SCORES` |
+| 1 | `$SCORE_DIR` | `SCORE_DIR` (a logical name) |
+| 2 | the current directory | `SYS$LOGIN:` |
 
-For a shared table the file in the middle row has to exist and be writable by
-everyone who plays. The VMS kit creates it that way at install time; on UNIX
-that is up to whoever set the machine up.
-
-The file is plain text — `score level lines name`, one entry per line — so
-editing or deleting it by hand is fine. Nothing locks it, so two players
-finishing in the same instant can lose one of the two scores.
+The file is plain text — `score name detail`, one entry per line, where the
+detail is `LEVEL n` — so editing or deleting it by hand is fine. Nothing locks
+it, so two players finishing in the same instant can lose one of the two
+scores. A score that places is also sent to the scoreboard hub if one is
+running; a game with no hub in sight behaves exactly as before.
 
 ## Still to be done
 

@@ -98,30 +98,11 @@ extern void term_sleep(uint16_t ticks);
 /* A value with enough per-invocation variation to seed the piece randomizer. */
 extern uint16_t term_seed(void);
 
-/* Two facts about the machine rather than about the terminal. They live here
- * because these backends are where the platform-specific code goes, and one
- * more header for two functions was not worth it.
+/* The score directories and the hub's rendezvous file, score_dirs() and
+ * score_rdv_path(), are also supplied by these backends. They are declared
+ * in scoreproto.h, because that contract is copied into every game and the
+ * hub unchanged and has to name them itself.
  */
-
-/* The name of whoever is logged in, for the high score table. Never NULL;
- * falls back to a constant when the platform will not say.
- */
-extern const char *term_user_name(void);
-
-/* Candidate high score files, most preferred first: somewhere shared by the
- * whole machine before somewhere private to the player. Fills up to max
- * entries and returns how many. The caller works down the list until one of
- * them proves writable, so a shared file that this player cannot write costs
- * nothing but a failed open.
- */
-extern uint16_t term_score_files(const char **paths, uint16_t max);
-
-/* The full path of the scoreboard hub's rendezvous file, where it publishes
- * the mailbox name that scores are sent to. Read-only as far as this game is
- * concerned: if the file is missing, no scoreboard is running and nothing
- * happens. See notify.h -- every failure on that path is deliberately silent.
- */
-extern const char *score_rdv_path(void);
 
 /* Internal: implemented by each platform backend, called only by term_flush().
  * Not for use by game code.

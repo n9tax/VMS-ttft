@@ -53,18 +53,10 @@ $ IF INSTALLED .EQS. "" THEN GOTO NOT_THERE
 $ !
 $ VMI$CALLBACK MESSAGE I INSTALLED "Installed ''INSTALLED'"
 $ !
-$ ! A machine-wide high score table needs a file everybody can write. Create
-$ ! it here rather than leaving the first player to make it with whatever
-$ ! protection they happen to have, which would lock everyone else out.
-$ ! Players who cannot write it fall back to SYS$LOGIN:TTFT.SCORES on their
-$ ! own, so this failing is not fatal.
-$ !
-$ SET NOON
-$ IF F$SEARCH("SYS$COMMON:[SYSEXE]TTFT.SCORES") .EQS. "" THEN -
-      CREATE SYS$COMMON:[SYSEXE]TTFT.SCORES
-$ SET FILE/PROTECTION=(S:RWED,O:RWED,G:RWED,W:RWED) -
-      SYS$COMMON:[SYSEXE]TTFT.SCORES
-$ ON ERROR THEN GOTO NOT_THERE
+$ ! No score file is created here. The table is SYS$LOGIN:TETRIS.SCORES
+$ ! (or SCORE_DIR:TETRIS.SCORES), owned by the player who writes it and read
+$ ! by the scoreboard hub, so there is no shared file to set the protection
+$ ! on. See VMS_Scoreboard/SCORING.md.
 $ !
 $ VMI$CALLBACK MESSAGE I HOWTORUN -
       "To play:  $ TTFT :== $SYS$SYSTEM:TTFT.EXE  then  $ TTFT"

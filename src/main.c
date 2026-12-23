@@ -13,7 +13,7 @@
 #include <assert.h>
 
 #include "my_bool.h"
-#include "high_score.h"
+#include "score.h"
 #include "term_io.h"
 #include "two_player.h"
 
@@ -54,6 +54,12 @@ struct tetromino {
 
 #include "tetrominos.h"
 
+/* Shown under the title. Bump the last digit on every change that is built,
+ * so a glance at the screen confirms the new image is the one running. The
+ * kit name (TTFT010) only carries two digits and stays put for a patch level.
+ */
+#define TTFT_VERSION "V1.0.1"
+
 struct garbage_state {
     uint16_t garbage;
     int16_t remain;
@@ -77,8 +83,8 @@ struct game_mode {
 
 /* Ask the player to type a name for the score table.
  *
- * Needed because a show runs on one shared login: taking the name from
- * term_user_name() would put the same one against every score on the board.
+ * Needed because a show runs on one shared login: taking the name from the
+ * username would put the same one against every score on the board.
  *
  * Return confirms, which is the one job VMS_dev_notes/TERMINAL_KEYS.md says it
  * is safe for -- a poor key for a timed game action, but this is neither.
@@ -660,10 +666,11 @@ static const uint16_t garbage_for_lines[] = {
 static int16_t last_placed = -1;
 
 /* One line of the table. Columns are chosen so the widest possible entry --
- * twelve characters of name and a score in the millions -- still fits.
+ * twelve characters of name, a score in the millions and a fifteen character
+ * detail -- still fits.
  */
 static void
-draw_high_score(uint16_t rank, const struct high_score *h, bool highlight)
+draw_high_score(uint16_t rank, const ScoreEntry *h, bool highlight)
 {
     /* 10 digits, 3 separators, and a NUL. */
     char buf[10 + 3 + 1];
@@ -683,36 +690,34 @@ draw_high_score(uint16_t rank, const struct high_score *h, bool highlight)
     term_mem(h->name, len);
     term_mem(spc80, 13 - len);
 
-    len = (uint16_t) format_number_u32(h->score, buf);
+    len = (uint16_t) format_number_u32((uint32_t) h->score, buf);
     term_mem(spc80, 13 - (len - 1));
     term_mem(buf, len - 1);
 
-    term_str("   Lv ");
-
-    if (h->level < 10)
-	term_ch(' ');
-
-    term_num(h->level);
+    term_str("   ");
+    term_str(h->detail);
     term_str("\033[m");
 }
 
 static int
 do_title_screen(void)
 {
-    uint16_t n = high_score_count();
+    uint16_t n = (uint16_t) score_count();
     uint16_t i;
 
     /* Cursor off, clear screen. */
     term_str("\033[?25l\033[2J");
     term_move(40 - (23 / 2), 4);
     term_str("Terminal Tetris for Two");
+    term_move(40 - (sizeof(TTFT_VERSION) - 1) / 2, 5);
+    term_str(TTFT_VERSION);
 
     if (n > 0) {
 	term_move(40 - (11 / 2), 6);
 	term_str("HIGH SCORES");
 
 	for (i = 0; i < n; i++)
-	    draw_high_score(i, high_score_entry(i), (int16_t) i == last_placed);
+	    draw_high_score(i, score_entry((int) i), (int16_t) i == last_placed);
     } else {
 	term_move(40 - (28 / 2), 8);
 	term_str("No high scores recorded yet.");
@@ -1250,7 +1255,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
 
     draw_well_from_scratch(well, piece_counts, two_player);
     draw_controls();
-    draw_score(score, MAX2(score, high_score_best()), lines, level);
+    draw_score(score, MAX2(score, (uint32_t) score_best()), lines, level);
 
     if (two_player) {
 	draw_their_stats(their_score, their_lines);
@@ -1274,7 +1279,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
 		paused = false;
 
 		draw_well_from_scratch(well, piece_counts, two_player);
-		draw_score(score, MAX2(MAX2(score, their_score), high_score_best()),
+		draw_score(score, MAX2(MAX2(score, their_score), (uint32_t) score_best()),
                        lines, level);
 		draw_piece(piece, x, y, rotation);
 		term_flush();
@@ -1389,7 +1394,11 @@ play_game(const struct game_mode *mode, uint16_t seed)
 		draw_complete_lines(complete, complete_count);
 
 		lines += complete_count;
-		score += level * points_for_lines[idx];
+		/* level is zero-based, so the guideline multiplier is level + 1.
+		 * Multiplying by level alone scored every clear at level 0 as
+		 * nothing, and the only points on the board came from hard drops.
+		 */
+		score += (level + 1) * points_for_lines[idx];
 		prev_was_tetris = complete_count == 4;
 
 		lines_next_level -= complete_count;
@@ -1529,13 +1538,26 @@ play_game(const struct game_mode *mode, uint16_t seed)
                          * small wrongness that makes a game feel unfinished --
                          * and at a show it is a queue of people waiting while
                          * somebody types. */
-                        char who[HIGH_SCORE_NAME_LEN];
+                        char who[SCORE_NAME_LEN];
+                        char detail[SCORE_DETAIL_LEN];
+                        uint16_t d = 0;
 
                         who[0] = '\0';
-                        if (high_score_would_place(score))
-                            read_player_name(who, HIGH_SCORE_NAME_LEN - 1);
+                        if (score_would_place((long) score))
+                            read_player_name(who, SCORE_NAME_LEN - 1);
 
-                        last_placed = high_score_add(score, lines, level, who);
+                        /* "LEVEL n", the detail the board shows beside a
+                         * Tetris score. Built by hand: there is no printf
+                         * anywhere in this program. */
+                        strcpy(detail, "LEVEL ");
+                        d = (uint16_t) strlen(detail);
+                        if (level >= 10)
+                            detail[d++] = (char) ('0' + (level / 10) % 10);
+                        detail[d++] = (char) ('0' + level % 10);
+                        detail[d] = '\0';
+
+                        last_placed = (int16_t)
+                            score_add((long) score, who, detail);
                     }
 
                     if (two_player) {
@@ -1615,7 +1637,7 @@ play_game(const struct game_mode *mode, uint16_t seed)
         }
 
         if (redraw_score) {
-            draw_score(score, MAX2(MAX2(score, their_score), high_score_best()),
+            draw_score(score, MAX2(MAX2(score, their_score), (uint32_t) score_best()),
                        lines, level);
 
             if (two_player) {
@@ -1655,7 +1677,8 @@ int
 main(int argc, char **argv)
 {
     term_init();
-    high_score_load();
+    score_init("TETRIS");
+    score_load();
 
     while (true) {
         struct game_mode mode;

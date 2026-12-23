@@ -9,16 +9,17 @@ all: ttft
 CC = gcc
 CFLAGS = --std=c89 -O -ggdb3 -Wall -DHAVE_DUP2 -DHAVE_UNISTD_H -DHAVE_STDINT_H -DHAVE_STDLIB_H -DHAVE_STDBOOL_H -DHAVE_TERMIOS_H -DHAVE_ATEXIT
 
-OBJS = main.o high_score.o term_io.o term_unix.o two_player.o notify_posix.o
+OBJS = main.o score.o scorefile.o term_io.o term_unix.o two_player.o notify_posix.o
 
 ttft: $(OBJS)
 	$(CC) $(CFLAGS) $(OBJS) -o ttft
 
-main.o: main.c tetrominos.h term_io.h two_player.h high_score.h my_bool.h my_int.h
-high_score.o: high_score.c high_score.h term_io.h my_bool.h my_int.h notify.h scoreproto.h
+main.o: main.c tetrominos.h term_io.h two_player.h score.h scorefile.h scoreproto.h my_bool.h my_int.h
+score.o: score.c score.h scorefile.h scoreproto.h notify.h
+scorefile.o: scorefile.c scorefile.h scoreproto.h
 notify_posix.o: notify_posix.c notify.h scoreproto.h
 term_io.o: term_io.c term_io.h my_bool.h my_int.h
-term_unix.o: term_unix.c term_io.h my_bool.h my_int.h
+term_unix.o: term_unix.c term_io.h scoreproto.h my_bool.h my_int.h
 two_player.o: two_player.c two_player.h my_int.h
 
 tetrominos.h: generate-tetrominos.py

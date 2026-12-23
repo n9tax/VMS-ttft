@@ -26,3 +26,7 @@ NOTES.md
 notes/
 .claude/
 *.local.md
+
+# The POSIX development build keeps its score table in the current directory
+src/TETRIS.SCORES
+src/SCOREBOARD.RDV

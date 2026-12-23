@@ -186,45 +186,34 @@ term_sleep(uint16_t ticks)
 #endif
 }
 
-const char *
-term_user_name(void)
+/* The development twin of the VMS version: SCORE_DIR, then the current
+ * directory, which is where the hub looks first.
+ */
+int
+score_dirs(const char **dirs, int max)
 {
-    const char *n = getenv("USER");
+    static char own_dir[256];
+    const char *env;
+    int n = 0;
 
-    if (n == NULL || *n == '\0')
-	n = getenv("LOGNAME");
+    if (max <= 0)
+	return 0;
 
-    return (n != NULL && *n != '\0') ? n : "PLAYER";
-}
+    env = getenv("SCORE_DIR");
+    if (env != NULL && *env != '\0' && n < max) {
+	size_t len = strlen(env);
 
-uint16_t
-term_score_files(const char **paths, uint16_t max)
-{
-    static char home_path[256];
-    uint16_t n = 0;
-    const char *p;
-
-    p = getenv("TTFT_SCORES");
-    if (p != NULL && *p != '\0' && n < max)
-	paths[n++] = p;
-
-    /* The conventional home for this sort of thing. Whether the game can
-     * actually write there is up to whoever set the machine up; if not, the
-     * player's own file below takes over.
-     */
-    if (n < max)
-	paths[n++] = "/var/games/ttft.scores";
-
-    p = getenv("HOME");
-    if (p != NULL && *p != '\0' && n < max) {
-	size_t len = strlen(p);
-
-	if (len + sizeof("/.ttft.scores") <= sizeof(home_path)) {
-	    strcpy(home_path, p);
-	    strcat(home_path, "/.ttft.scores");
-	    paths[n++] = home_path;
+	if (len < sizeof(own_dir) - 2) {
+	    memcpy(own_dir, env, len);
+	    if (own_dir[len - 1] != '/')
+		own_dir[len++] = '/';
+	    own_dir[len] = '\0';
+	    dirs[n++] = own_dir;
 	}
     }
+
+    if (n < max)
+	dirs[n++] = "./";
 
     return n;
 }

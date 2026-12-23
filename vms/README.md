@@ -54,8 +54,7 @@ $ @SYS$UPDATE:VMSINSTAL TTFT010 device:[directory]
 $ @SYS$UPDATE:VMSINSTAL TTFT010 device:[directory] OPTIONS N   ! + release notes
 ```
 
-`TTFT.EXE` goes into `SYS$SYSTEM`, and a world-writable `TTFT.SCORES` is
-created beside it so the high score table is shared. Then:
+`TTFT.EXE` goes into `SYS$SYSTEM`. Then:
 
 ```
 $ TTFT :== $SYS$SYSTEM:TTFT.EXE
@@ -107,31 +106,36 @@ takes over as the server, so this recovers on its own.
 
 ## High scores
 
-The table holds ten entries and is shown on the title screen. The name comes
-from whoever is logged in, via `getenv("USER")`. If everyone shows up as
-`PLAYER`, that call is returning nothing on your system and the fix is to ask
-`$GETJPI` for `JPI$_USERNAME` instead.
+The table holds eight entries and is shown on the title screen. A score that
+places asks the player to type a name, because a show runs on one shared login
+and the username would put the same name against every score.
 
-Three locations are tried in turn, and the first the player can write wins:
+The table is `TETRIS.SCORES`, kept the way every game in the arcade keeps its
+own so that the scoreboard hub can read it (`VMS_Scoreboard/SCORING.md` is
+the contract; `SCORE.C`, `SCOREFILE.C`, `SCOREPROTO.H` and `NOTIFY_VMS.C` are
+copies of its `common/` directory and should be refreshed from there, not
+edited here). Two directories are tried, and the first the player can write
+wins:
 
-1. Whatever `TTFT$SCORES` points at, if it is defined.
-2. `SYS$COMMON:[SYSEXE]TTFT.SCORES`, created world-writable by the installer.
-3. `SYS$LOGIN:TTFT.SCORES`, which always works.
+1. Whatever the `SCORE_DIR` logical points at, if it is defined.
+2. `SYS$LOGIN:`, which always works.
 
-So a machine-wide table happens by default, and a player who cannot write it
-quietly keeps their own instead. To put the shared file elsewhere:
+Nothing is shared for writing and no protection needs setting up: the game
+owns its file, the hub only reads it. To gather every game's table in one
+place for a show:
 
 ```
-$ DEFINE/SYSTEM TTFT$SCORES DISK$SCRATCH:[GAMES]TTFT.SCORES
+$ DEFINE/SYSTEM SCORE_DIR DISK$SCRATCH:[GAMES]
 ```
 
-That file needs to exist and be world-writable. The game creates it when it
-can, but in a directory the player cannot write that fails and the table falls
-back to being personal.
+The format is plain text, `score name detail`, one entry to a line, with
+`LEVEL n` as the detail. Editing or deleting it by hand is fine. Nothing locks
+the file, so two players finishing in the same instant can lose one of the
+two scores.
 
-The format is plain text, `score level lines name`, one entry to a line.
-Editing or deleting it by hand is fine. Nothing locks the file, so two players
-finishing in the same instant can lose one of the two scores.
+A score that places is also sent to the hub's mailbox, found through
+`SYS$LOGIN:SCOREBOARD.RDV` (or `SCORE$RDV`). Every failure on that path is
+silent by design; see `NOTIFY.H`.
 
 ## How the port works
 

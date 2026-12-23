@@ -315,44 +315,28 @@ term_sleep(uint16_t ticks)
     lib$wait(&seconds);
 }
 
-const char *
-term_user_name(void)
+/* Where this game's own table goes. Nothing is shared for writing: the
+ * hub reads the games' tables and writes nothing, so the player's own
+ * directory is the right default and needs no protection set up. SCORE_DIR
+ * is how the show gathers every game's table in one place.
+ *
+ * getenv() resolves logical names on DEC C.
+ */
+int
+score_dirs(const char **dirs, int max)
 {
-    /* DEC C's getenv() knows about USER as well as resolving logical names.
-     * If it ever comes back empty the table will show PLAYER for everyone,
-     * which is a cosmetic disappointment rather than a fault; asking
-     * $GETJPI for JPI$_USERNAME is the next thing to try, and is deliberately
-     * not being guessed at here after $GETJPIW took an ACCVIO in term_seed().
-     */
-    const char *n = getenv("USER");
+    const char *env;
+    int n = 0;
 
-    return (n != NULL && *n != '\0') ? n : "PLAYER";
-}
+    if (max <= 0)
+	return 0;
 
-uint16_t
-term_score_files(const char **paths, uint16_t max)
-{
-    uint16_t n = 0;
-    const char *p;
+    env = getenv("SCORE_DIR");
+    if (env != NULL && *env != '\0' && n < max)
+	dirs[n++] = env;
 
-    /* A system-wide logical is the way to put the table somewhere everybody
-     * can write:
-     *
-     *     $ DEFINE/SYSTEM TTFT$SCORES DISK$SCRATCH:[GAMES]TTFT.SCORES
-     */
-    p = getenv("TTFT$SCORES");
-    if (p != NULL && *p != '\0' && n < max)
-	paths[n++] = p;
-
-    /* Next to the image. Works if whoever installed the game left the file
-     * writable; players without write access to SYSEXE fall through.
-     */
     if (n < max)
-	paths[n++] = "SYS$COMMON:[SYSEXE]TTFT.SCORES";
-
-    /* The player's own, which always works and is nobody else's business. */
-    if (n < max)
-	paths[n++] = "SYS$LOGIN:TTFT.SCORES";
+	dirs[n++] = "SYS$LOGIN:";
 
     return n;
 }
